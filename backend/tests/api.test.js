@@ -306,6 +306,7 @@ test('End-to-end API flow: Auth OTP, Cookies, Check-in, Forecast, Recs, Academic
   setResendClientForTesting(createMockResend(sentEmails));
 
   const server = app.listen(0);
+  await new Promise((resolve) => server.once('listening', resolve));
 
   try {
     // 1. Health check
@@ -462,7 +463,8 @@ test('End-to-end API flow: Auth OTP, Cookies, Check-in, Forecast, Recs, Academic
     });
     assert.equal(crossDelete.status, 404, 'User B must not be able to delete User A record');
   } finally {
-    server.close();
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
   }
 });
 

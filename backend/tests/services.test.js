@@ -54,15 +54,18 @@ test('forecastService detects reduced sleep + workload overlap and gives explain
 });
 
 test('academicService detects 48-hour overlapping deadlines and busy weeks', () => {
-  const in2Days = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
-  const in3Days = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+  // Schedule both deadlines in the same upcoming Monday-Sunday ISO week regardless of current weekday
+  const now = new Date();
+  const daysUntilNextMonday = ((8 - now.getUTCDay()) % 7) || 7;
+  const nextTue = new Date(now.getTime() + (daysUntilNextMonday + 1) * 24 * 60 * 60 * 1000).toISOString();
+  const nextWed = new Date(now.getTime() + (daysUntilNextMonday + 2) * 24 * 60 * 60 * 1000).toISOString();
 
   const analysis = analyzeAcademicWorkload([
     {
       id: 'a1',
       title: 'Database Lab',
       category: 'assignment',
-      due_date: in2Days,
+      due_date: nextTue,
       priority: 'high',
       estimated_hours: 7,
       progress: 0,
@@ -72,7 +75,7 @@ test('academicService detects 48-hour overlapping deadlines and busy weeks', () 
       id: 'a2',
       title: 'Networks Quiz',
       category: 'examination',
-      due_date: in3Days,
+      due_date: nextWed,
       priority: 'critical',
       estimated_hours: 8,
       progress: 0,
