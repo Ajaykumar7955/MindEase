@@ -57,9 +57,15 @@ jobs:
         run: |
           nohup node backend/src/server.js > /tmp/ci-backend.log 2>&1 &
           echo "be_pid=$!" >> "$GITHUB_OUTPUT"
-          nohup npx --prefix frontend vite --port 5173 --host 127.0.0.1 > /tmp/ci-frontend.log 2>&1 &
-          echo "fe_pid=$!" >> "$GITHUB_OUTPUT"
-          sleep 4
+          (cd frontend && nohup ./node_modules/.bin/vite preview --port 5173 --host 127.0.0.1 > /tmp/ci-frontend.log 2>&1 &)
+          echo "fe_pid=$(pgrep -f 'vite preview' | head -1 || true)" >> "$GITHUB_OUTPUT"
+          for i in $(seq 1 15); do
+            if curl -fsS http://localhost:5000/api/health > /dev/null && curl -fsS http://localhost:5173/ > /dev/null; then
+              echo "Both CI servers are healthy."
+              break
+            fi
+            sleep 1
+          done
           curl -fsS http://localhost:5000/api/health
           curl -fsS http://localhost:5173/ > /dev/null
 
@@ -114,6 +120,7 @@ jobs:
         run: |
           kill "${{ steps.servers.outputs.be_pid }}" || true
           kill "${{ steps.servers.outputs.fe_pid }}" || true
+          pkill -f 'vite preview' || true
 
       # UPLOAD ALL EXCEL REPORTS AS DOWNLOADABLE ARTIFACTS
       - name: Upload Individual Selenium Excel Report
