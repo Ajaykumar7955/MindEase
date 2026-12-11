@@ -1,0 +1,16 @@
+{
+  "name": "mindease-load-tests",
+  "version": "1.0.0",
+  "description": "MindEase Baseline Load Test Runner (100 Virtual Users x 60s) & Excel Report Generator",
+  "main": "run-load-test.js",
+  "scripts": {
+    "test": "node run-load-test.js"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.1",
+    "bcryptjs": "^2.4.3",
+    "dotenv": "^16.4.7",
+    "exceljs": "^4.4.0"
+  }
+}
+

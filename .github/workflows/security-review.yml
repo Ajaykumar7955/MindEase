@@ -1,0 +1,149 @@
+name: Security Review & DevSecOps Pipeline
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: read
+
+jobs:
+  backend-security-review:
+    name: Backend Discovery, SAST, Dependency & API Security Scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Auto-detect backend technology stack
+        id: detect
+        run: |
+          STACK="unknown"
+          if [ -f "backend/package.json" ]; then
+            STACK="nodejs"
+          elif [ -f "backend/requirements.txt" ] || [ -f "backend/pyproject.toml" ]; then
+            STACK="python"
+          elif [ -f "backend/pom.xml" ] || [ -f "backend/build.gradle" ]; then
+            STACK="java"
+          elif [ -f "backend/go.mod" ]; then
+            STACK="go"
+          elif [ -f "backend/Gemfile" ]; then
+            STACK="ruby"
+          fi
+          echo "stack=$STACK" >> "$GITHUB_OUTPUT"
+          echo "Detected backend stack: $STACK"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install backend & security scanner dependencies
+        run: |
+          if [ "${{ steps.detect.outputs.stack }}" = "nodejs" ]; then
+            cd backend && npm ci && cd ..
+          fi
+          cd security-tests && npm install && cd ..
+
+      - name: Run Gitleaks Secret Scan
+        uses: gitleaks/gitleaks-action@v2
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run Semgrep SAST Scan
+        uses: semgrep/semgrep-action@v1
+        continue-on-error: true
+        with:
+          config: >-
+            p/security-audit
+            p/javascript
+            p/nodejs
+            p/owasp-top-ten
+
+      - name: Run Trivy Filesystem & Dependency Scan
+        uses: aquasecurity/trivy-action@0.28.0
+        continue-on-error: true
+        with:
+          scan-type: 'fs'
+          scan-ref: './backend'
+          format: 'table'
+          severity: 'CRITICAL,HIGH,MEDIUM'
+
+      - name: GitHub Dependency Review (Pull Requests)
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@v4
+        continue-on-error: true
+        with:
+          fail-on-severity: critical
+
+      - name: Start Backend for Non-Destructive DAST (when secrets configured)
+        id: dast_server
+        env:
+          PORT: 5000
+          NODE_ENV: test
+          FRONTEND_URL: http://localhost:5173
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          JWT_ACCESS_SECRET: ${{ secrets.JWT_ACCESS_SECRET || 'ci-ephemeral-access-secret-min-32-chars' }}
+          JWT_REFRESH_SECRET: ${{ secrets.JWT_REFRESH_SECRET || 'ci-ephemeral-refresh-secret-min-32-chars' }}
+        run: |
+          nohup node backend/src/server.js > /tmp/mindease-sec-api.log 2>&1 &
+          echo "pid=$!" >> "$GITHUB_OUTPUT"
+          sleep 3
+          curl -fsS http://localhost:5000/api/health || true
+
+      - name: Run MindEase Security Assessment & Generate Markdown + Excel Reports
+        id: sec_scan
+        run: |
+          cd security-tests
+          node run-security-assessment.js
+
+      - name: Stop DAST Backend Server
+        if: always()
+        run: |
+          if [ -n "${{ steps.dast_server.outputs.pid }}" ]; then
+            kill "${{ steps.dast_server.outputs.pid }}" || true
+          fi
+
+      - name: Publish Security Summary to GitHub Actions Step Summary
+        if: always()
+        run: |
+          if [ -f "Vulnerability Test Results/executive-summary.md" ]; then
+            cat "Vulnerability Test Results/executive-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f "Vulnerability Test Results/dependency-report.md" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            cat "Vulnerability Test Results/dependency-report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload Security Assessment Artifacts (Markdown & Excel)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-vulnerability-test-results
+          path: |
+            Vulnerability Test Results/security-review.md
+            Vulnerability Test Results/executive-summary.md
+            Vulnerability Test Results/dependency-report.md
+            Vulnerability Test Results/endpoint-inventory.xlsx
+            Vulnerability Test Results/findings.xlsx
+          retention-days: 30
+
+      - name: Enforce Gate — Fail Only on Critical Vulnerabilities
+        run: |
+          CRIT=$(grep -E "\*\*Critical:\*\*\s*[0-9]+" "Vulnerability Test Results/executive-summary.md" | grep -oE "[0-9]+" | head -1 || echo "0")
+          echo "Critical findings count: $CRIT"
+          if [ "$CRIT" -gt 0 ]; then
+            echo "::error::Critical security vulnerabilities detected ($CRIT). Failing workflow."
+            exit 1
+          fi
+

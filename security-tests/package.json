@@ -1,0 +1,17 @@
+{
+  "name": "mindease-security-assessment",
+  "version": "1.0.0",
+  "description": "MindEase Automated Backend Security Assessment (Discovery, SAST, DAST, Dependency Audit & Excel/Markdown Reporting)",
+  "main": "run-security-assessment.js",
+  "scripts": {
+    "scan": "node run-security-assessment.js"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.1",
+    "axios": "^1.8.2",
+    "bcryptjs": "^2.4.3",
+    "dotenv": "^16.4.7",
+    "exceljs": "^4.4.0"
+  }
+}
+

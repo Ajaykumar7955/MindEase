@@ -1,0 +1,182 @@
+name: MindEase Complete QA Suite (Selenium, Appium, Security & Load Tests)
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run-all-4-test-suites:
+    name: Run Selenium, Appium, Security & 100-VU Load Tests + Export Excel Reports
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Chrome for Selenium WebDriver
+        uses: browser-actions/setup-chrome@v1
+
+      - name: Install dependencies (Backend, Frontend, Selenium, Appium, Security, Load)
+        run: |
+          cd backend && npm ci && cd ..
+          cd frontend && npm ci && cd ..
+          cd selenium-tests && npm install && cd ..
+          cd appium-tests && npm install && cd ..
+          cd security-tests && npm install && cd ..
+          cd load-tests && npm install && cd ..
+
+      - name: Run Backend Unit & API Integration Tests
+        run: |
+          cd backend && npm test
+
+      - name: Build Frontend Production Bundle
+        run: |
+          cd frontend && npm run build
+
+      - name: Start MindEase Backend & Frontend Preview Servers
+        id: servers
+        env:
+          PORT: 5000
+          NODE_ENV: test
+          FRONTEND_URL: http://localhost:5173
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          JWT_ACCESS_SECRET: ${{ secrets.JWT_ACCESS_SECRET || 'ci-ephemeral-access-secret-min-32-chars' }}
+          JWT_REFRESH_SECRET: ${{ secrets.JWT_REFRESH_SECRET || 'ci-ephemeral-refresh-secret-min-32-chars' }}
+        run: |
+          nohup node backend/src/server.js > /tmp/ci-backend.log 2>&1 &
+          echo "be_pid=$!" >> "$GITHUB_OUTPUT"
+          nohup npx --prefix frontend vite --port 5173 --host 127.0.0.1 > /tmp/ci-frontend.log 2>&1 &
+          echo "fe_pid=$!" >> "$GITHUB_OUTPUT"
+          sleep 4
+          curl -fsS http://localhost:5000/api/health
+          curl -fsS http://localhost:5173/ > /dev/null
+
+      # 1. SELENIUM WEB E2E TESTS
+      - name: 1. Run Selenium E2E Tests & Generate Excel Report
+        if: always()
+        continue-on-error: true
+        env:
+          BASE_URL: http://localhost:5173
+          HEADLESS: 'true'
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          cd selenium-tests && npm test
+
+      # 2. APPIUM MOBILE E2E TESTS (Plan/Report in CI or Live if APPIUM_HOST set)
+      - name: 2. Run Appium Mobile E2E Suite & Generate Excel Report
+        if: always()
+        continue-on-error: true
+        env:
+          APPIUM_PLAN_ONLY: ${{ vars.APPIUM_HOST == '' && 'true' || 'false' }}
+          BASE_URL: http://localhost:5173
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          cd appium-tests && npm test
+
+      # 3. SECURITY ASSESSMENT (SAST, DAST, Dependency Audit)
+      - name: 3. Run Security Assessment & Generate Findings + Endpoint Excel Reports
+        if: always()
+        env:
+          API_BASE_URL: http://localhost:5000/api
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          cd security-tests && npm run scan
+
+      # 4. BASELINE / LOAD TEST (100 Virtual Users x 60 seconds)
+      - name: 4. Run 100-VU Baseline Load Test (60s) & Generate Excel Report
+        if: always()
+        env:
+          API_BASE_URL: http://localhost:5000/api
+          VUS: 100
+          DURATION_SECONDS: 60
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          cd load-tests && npm test
+
+      - name: Stop CI Servers
+        if: always()
+        run: |
+          kill "${{ steps.servers.outputs.be_pid }}" || true
+          kill "${{ steps.servers.outputs.fe_pid }}" || true
+
+      # UPLOAD ALL EXCEL REPORTS AS DOWNLOADABLE ARTIFACTS
+      - name: Upload Individual Selenium Excel Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 1-selenium-e2e-excel-report
+          path: selenium-tests/reports/*.xlsx
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload Individual Appium Excel Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 2-appium-mobile-excel-report
+          path: appium-tests/reports/*.xlsx
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload Individual Security Excel & Markdown Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 3-security-assessment-reports
+          path: |
+            Vulnerability Test Results/*.xlsx
+            Vulnerability Test Results/*.md
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload Individual Load Test Excel Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 4-load-test-excel-report
+          path: load-tests/reports/*.xlsx
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload Combined All-Tests Excel Bundle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: all-4-tests-excel-reports-bundle
+          path: |
+            selenium-tests/reports/*.xlsx
+            appium-tests/reports/*.xlsx
+            Vulnerability Test Results/*.xlsx
+            load-tests/reports/*.xlsx
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Publish Combined Summary to GitHub Step Summary
+        if: always()
+        run: |
+          echo "# MindEase Complete Test & Security Pipeline Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **1. Selenium Web E2E Report:** \`selenium-tests/reports/MindEase_Selenium_E2E_Report.xlsx\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **2. Appium Mobile E2E Report:** \`appium-tests/reports/MindEase_Appium_E2E_Report.xlsx\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **3. Security Findings & Endpoints:** \`Vulnerability Test Results/findings.xlsx\` & \`endpoint-inventory.xlsx\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **4. Baseline Load Test (100 VUs x 60s):** \`load-tests/reports/MindEase_Load_Test_Report.xlsx\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "Vulnerability Test Results/executive-summary.md" ]; then
+            cat "Vulnerability Test Results/executive-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
